@@ -20,6 +20,10 @@ variable "location" {
 resource "azurerm_resource_group" "photos" {
   name     = "photos"
   location = var.location
+  
+  tags = {
+    "Hello": "World"
+  }
 }
 
 resource "azurerm_storage_account" "photos" {
