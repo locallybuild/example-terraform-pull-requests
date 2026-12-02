@@ -1,0 +1,122 @@
+name: Terraform
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.event.pull_request.number || github.ref }}
+  # Superseded pull request runs can go, but let a deploy of main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # On main, check the configuration deploys.
+  deploy:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # Locally signs in using GitHub's OIDC token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+
+      - uses: locallybuild/setup-locally@24c8399f9f28cd3cfd1c6063e5c4ead19f3c8d05 # v1.3.0
+        with:
+          team-uuid: ${{ vars.LOCALLY_TEAM_UUID }}
+          plugins: custom
+          plugins-list: Microsoft.Storage
+
+      - run: terraform init
+      - run: locally run terraform apply -auto-approve
+      - run: ./upload-photo.sh
+
+      - uses: locallybuild/setup-locally/teardown@24c8399f9f28cd3cfd1c6063e5c4ead19f3c8d05 # v1.3.0
+        if: always()
+
+  # On a pull request, deploy what main has, take a snapshot, then apply the
+  # pull request on top and compare the two.
+  compare:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write      # Locally signs in using GitHub's OIDC token
+      pull-requests: write # to comment on, and label, the pull request
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: main
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+
+      - uses: locallybuild/setup-locally@24c8399f9f28cd3cfd1c6063e5c4ead19f3c8d05 # v1.3.0
+        with:
+          team-uuid: ${{ vars.LOCALLY_TEAM_UUID }}
+          plugins: custom
+          plugins-list: Microsoft.Storage
+
+      - name: Deploy main
+        working-directory: main
+        run: |
+          terraform init
+          locally run terraform apply -auto-approve
+          ./upload-photo.sh
+
+      - uses: locallybuild/setup-locally/snapshot-save@24c8399f9f28cd3cfd1c6063e5c4ead19f3c8d05 # v1.3.0
+        with:
+          name: main
+
+      # Carry main's state over, so that Terraform changes what main deployed
+      # rather than deploying it all again.
+      - name: Apply this pull request
+        run: |
+          cp main/terraform.tfstate .
+          terraform init
+          locally run terraform apply -auto-approve
+
+      - id: diff
+        uses: locallybuild/setup-locally/snapshot-diff@24c8399f9f28cd3cfd1c6063e5c4ead19f3c8d05 # v1.3.0
+        with:
+          from: main
+          title: Merging this into main
+          comment: true
+
+      # Anything main has that this pull request removes is a breaking
+      # change, so label it, and take the label off once a later push puts
+      # it back.
+      - name: Label the pull request if it removes anything
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
+          RESOURCES_REMOVED: ${{ steps.diff.outputs.resources-removed }}
+          DATA_REMOVED: ${{ steps.diff.outputs.data-removed }}
+        run: |
+          if [ "$RESOURCES_REMOVED" -gt 0 ] || [ "$DATA_REMOVED" -gt 0 ]; then
+            gh api "$LABELS" -f 'labels[]=breaking change' --silent
+          else
+            gh api -X DELETE "$LABELS/breaking%20change" --silent 2>/dev/null || true
+          fi
+
+      - uses: locallybuild/setup-locally/teardown@24c8399f9f28cd3cfd1c6063e5c4ead19f3c8d05 # v1.3.0
+        if: always()
