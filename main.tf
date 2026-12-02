@@ -23,7 +23,7 @@ resource "azurerm_resource_group" "photos" {
 }
 
 resource "azurerm_storage_account" "photos" {
-  name                     = "photosapp"
+  name                     = "photosapp12333"
   resource_group_name      = azurerm_resource_group.photos.name
   location                 = azurerm_resource_group.photos.location
   account_tier             = "Standard"
